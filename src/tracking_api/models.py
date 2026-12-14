@@ -9,6 +9,13 @@ Define and validate incoming order data using Pydantic models.
 from decimal import Decimal
 from typing import Literal
 
+OrderStatus = Literal[
+    "CREATED",
+    "CANCELLED",
+    "SHIPPED",
+    "IN_TRANSIT",
+    "DELIVERED",
+]
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -57,3 +64,25 @@ class OrderCreate(BaseModel):
             raise ValueError("COD amount must not be provided for PREPAID orders.")
 
         return self
+
+
+class OrderSummary(BaseModel):
+    """Represent the public summary of an order."""
+
+    order_id: str
+    status: OrderStatus
+    total: Decimal
+
+
+class OrderResponse(BaseModel):
+    """Represent the public details returned for an order."""
+
+    order_id: str
+    customer_name: str
+    phone: str
+    address: Address
+    items: list[OrderItem]
+    payment_mode: Literal["PREPAID", "COD"]
+    cod_amount: Decimal | None
+    status: OrderStatus
+    total: Decimal

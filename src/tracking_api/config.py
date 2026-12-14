@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     api_keys: list[str] = Field(default_factory=list)
-    courier_timeout_seconds: float = Field(default=5.0, gt=0)
+    courier_timeout_seconds: float = Field(default=2.0, gt=0)
     webhook_secret: str = Field(default="", min_length=1)
 
 

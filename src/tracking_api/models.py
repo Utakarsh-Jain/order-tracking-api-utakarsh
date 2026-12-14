@@ -86,3 +86,27 @@ class OrderResponse(BaseModel):
     cod_amount: Decimal | None
     status: OrderStatus
     total: Decimal
+
+
+class CourierTrackingResult(BaseModel):
+    """Represent a successful courier tracking response."""
+
+    courier: str
+    status: str
+    last_update: str
+
+
+class CourierTrackingError(BaseModel):
+    """Represent a failed courier tracking request."""
+
+    courier: str
+    reason: str
+
+
+class TrackingResponse(BaseModel):
+    """Represent combined tracking results from all couriers."""
+
+    order_id: str
+    results: list[CourierTrackingResult]
+    errors: list[CourierTrackingError]
+    partial: bool

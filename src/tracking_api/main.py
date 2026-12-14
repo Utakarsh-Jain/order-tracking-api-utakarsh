@@ -1,31 +1,48 @@
 """
-Milestone: M5 - Domain Exceptions
+Milestone: M6 - Async Courier Fan-out
 Author: Utakarsh Jain
 
 Purpose:
 Expose secure REST endpoints for order management
-with centralized exception handling.
+with centralized exception handling and shared HTTP client lifecycle.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    FastAPI,
-    Query,
-    Response,
-)
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, Query, Response
 
-from tracking_api.deps import get_repository, verify_api_key
+from tracking_api.couriers import CourierGateway
+from tracking_api.deps import (
+    get_http_client,
+    get_repository,
+    verify_api_key,
+)
 from tracking_api.errors import register_exception_handlers
-from tracking_api.models import OrderCreate, OrderResponse, OrderSummary
+from tracking_api.models import (
+    OrderCreate,
+    OrderResponse,
+    OrderSummary,
+    TrackingResponse,
+)
 from tracking_api.repository import InMemoryOrderRepository, StoredOrder
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Manage the lifecycle of the shared asynchronous HTTP client."""
+    async with httpx.AsyncClient() as client:
+        application.state.http_client = client
+        yield
+
 
 app = FastAPI(
     title="Unified Order Tracking API",
     description="An internal API for unified order tracking.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 register_exception_handlers(app)
@@ -137,6 +154,36 @@ async def cancel_order(
     repository.cancel_order(order_id)
 
     return Response(status_code=204)
+
+
+@router.get(
+    "/orders/{order_id}/tracking",
+    response_model=TrackingResponse,
+)
+async def get_order_tracking(
+    order_id: str,
+    response: Response,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
+    client: Annotated[
+        httpx.AsyncClient,
+        Depends(get_http_client),
+    ],
+) -> TrackingResponse:
+    """Fetch tracking information from all courier partners."""
+    repository.get_order(order_id)
+
+    gateway = CourierGateway(client)
+    tracking_data = await gateway.get_tracking(order_id)
+
+    response.headers["X-Partial-Result"] = str(tracking_data["partial"]).lower()
+
+    return TrackingResponse(
+        order_id=order_id,
+        **tracking_data,
+    )
 
 
 def build_order_response(stored_order: StoredOrder) -> OrderResponse:

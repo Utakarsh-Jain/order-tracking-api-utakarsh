@@ -1,14 +1,24 @@
 """
-Milestone: M3 - Order Endpoints
+Milestone: M4 - Configuration and Security
 Author: Utakarsh Jain
 
 Purpose:
-Expose REST endpoints for creating, retrieving, listing,
+Expose secure REST endpoints for creating, retrieving, listing,
 and cancelling customer orders.
 """
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from typing import Annotated
 
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Response,
+)
+
+from tracking_api.deps import get_repository, verify_api_key
 from tracking_api.models import OrderCreate, OrderResponse, OrderSummary
 from tracking_api.repository import InMemoryOrderRepository, StoredOrder
 
@@ -18,7 +28,11 @@ app = FastAPI(
     version="0.1.0",
 )
 
-repository = InMemoryOrderRepository()
+# Protect every endpoint registered under /v1.
+router = APIRouter(
+    prefix="/v1",
+    dependencies=[Depends(verify_api_key)],
+)
 
 
 @app.get("/health")
@@ -30,14 +44,18 @@ async def health_check() -> dict[str, str]:
     }
 
 
-@app.post(
-    "/v1/orders",
+@router.post(
+    "/orders",
     response_model=OrderSummary,
     status_code=201,
 )
 async def create_order(
     order: OrderCreate,
     response: Response,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
 ) -> OrderSummary:
     """Create a new order and return its summary."""
     stored_order = repository.create_order(order)
@@ -51,11 +69,17 @@ async def create_order(
     )
 
 
-@app.get(
-    "/v1/orders/{order_id}",
+@router.get(
+    "/orders/{order_id}",
     response_model=OrderResponse,
 )
-async def get_order(order_id: str) -> OrderResponse:
+async def get_order(
+    order_id: str,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
+) -> OrderResponse:
     """Retrieve complete public details of an order."""
     try:
         stored_order = repository.get_order(order_id)
@@ -68,12 +92,16 @@ async def get_order(order_id: str) -> OrderResponse:
     return build_order_response(stored_order)
 
 
-@app.get(
-    "/v1/orders",
+@router.get(
+    "/orders",
     response_model=list[OrderSummary],
 )
 async def list_orders(
     response: Response,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
     order_status: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -97,12 +125,18 @@ async def list_orders(
     ]
 
 
-@app.delete(
-    "/v1/orders/{order_id}",
+@router.delete(
+    "/orders/{order_id}",
     status_code=204,
     response_class=Response,
 )
-async def cancel_order(order_id: str) -> Response:
+async def cancel_order(
+    order_id: str,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
+) -> Response:
     """Cancel an order if its shipment is not in transit."""
     try:
         repository.cancel_order(order_id)
@@ -128,3 +162,6 @@ def build_order_response(stored_order: StoredOrder) -> OrderResponse:
         status=stored_order.status,
         total=stored_order.total,
     )
+
+
+app.include_router(router)

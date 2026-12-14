@@ -1,14 +1,16 @@
 """
-Milestone: M3 - Order Endpoints
+Milestone: M5 - Domain Exceptions
 Author: Utakarsh Jain
 
 Purpose:
-Manage order records using an in-memory repository.
+Manage order records using an in-memory repository
+and raise custom domain exceptions.
 """
 
 from dataclasses import dataclass
 from decimal import Decimal
 
+from tracking_api.errors import InvalidOrderState, OrderNotFound
 from tracking_api.models import OrderCreate, OrderStatus
 
 
@@ -54,7 +56,7 @@ class InMemoryOrderRepository:
     def get_order(self, order_id: str) -> StoredOrder:
         """Retrieve an order by its ID."""
         if order_id not in self._orders:
-            raise KeyError(f"Order {order_id} was not found.")
+            raise OrderNotFound(order_id)
 
         return self._orders[order_id]
 
@@ -82,7 +84,9 @@ class InMemoryOrderRepository:
         order = self.get_order(order_id)
 
         if order.shipment_in_transit:
-            raise ValueError("Cannot cancel an order with a shipment in transit.")
+            raise InvalidOrderState(
+                "Cannot cancel an order with a shipment in transit."
+            )
 
         order.status = "CANCELLED"
 

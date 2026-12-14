@@ -1,10 +1,10 @@
 """
-Milestone: M4 - Configuration and Security
+Milestone: M5 - Domain Exceptions
 Author: Utakarsh Jain
 
 Purpose:
-Expose secure REST endpoints for creating, retrieving, listing,
-and cancelling customer orders.
+Expose secure REST endpoints for order management
+with centralized exception handling.
 """
 
 from typing import Annotated
@@ -13,12 +13,12 @@ from fastapi import (
     APIRouter,
     Depends,
     FastAPI,
-    HTTPException,
     Query,
     Response,
 )
 
 from tracking_api.deps import get_repository, verify_api_key
+from tracking_api.errors import register_exception_handlers
 from tracking_api.models import OrderCreate, OrderResponse, OrderSummary
 from tracking_api.repository import InMemoryOrderRepository, StoredOrder
 
@@ -27,6 +27,8 @@ app = FastAPI(
     description="An internal API for unified order tracking.",
     version="0.1.0",
 )
+
+register_exception_handlers(app)
 
 # Protect every endpoint registered under /v1.
 router = APIRouter(
@@ -81,13 +83,7 @@ async def get_order(
     ],
 ) -> OrderResponse:
     """Retrieve complete public details of an order."""
-    try:
-        stored_order = repository.get_order(order_id)
-    except KeyError as error:
-        raise HTTPException(
-            status_code=404,
-            detail=str(error),
-        ) from error
+    stored_order = repository.get_order(order_id)
 
     return build_order_response(stored_order)
 
@@ -138,18 +134,7 @@ async def cancel_order(
     ],
 ) -> Response:
     """Cancel an order if its shipment is not in transit."""
-    try:
-        repository.cancel_order(order_id)
-    except KeyError as error:
-        raise HTTPException(
-            status_code=404,
-            detail=str(error),
-        ) from error
-    except ValueError as error:
-        raise HTTPException(
-            status_code=409,
-            detail=str(error),
-        ) from error
+    repository.cancel_order(order_id)
 
     return Response(status_code=204)
 

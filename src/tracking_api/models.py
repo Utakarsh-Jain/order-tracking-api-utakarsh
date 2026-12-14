@@ -9,6 +9,8 @@ Define and validate incoming order data using Pydantic models.
 from decimal import Decimal
 from typing import Literal
 
+from pydantic import BaseModel, Field, model_validator
+
 OrderStatus = Literal[
     "CREATED",
     "CANCELLED",
@@ -16,7 +18,6 @@ OrderStatus = Literal[
     "IN_TRANSIT",
     "DELIVERED",
 ]
-from pydantic import BaseModel, Field, model_validator
 
 
 class Address(BaseModel):
@@ -110,3 +111,12 @@ class TrackingResponse(BaseModel):
     results: list[CourierTrackingResult]
     errors: list[CourierTrackingError]
     partial: bool
+
+
+class WebhookEvent(BaseModel):
+    """Represent an inbound courier webhook event."""
+
+    event_id: str = Field(min_length=1)
+    awb: str = Field(min_length=1)
+    status: OrderStatus
+    occurred_at: str = Field(min_length=1)

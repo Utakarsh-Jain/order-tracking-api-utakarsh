@@ -96,10 +96,146 @@ The application runs at:
 | DELETE | `/v1/orders/{order_id}` | Cancel an order (API key required) |
 | GET | `/v1/orders/{order_id}/tracking` | Fan out tracking to all couriers (API key required) |
 
+### M8 Webhook Endpoint
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/v1/webhooks/courier` | Accept a signed courier webhook (HMAC verified, background processed) |
+
+
 ## API Documentation
 
 - Swagger UI: http://127.0.0.1:8000/docs
 - OpenAPI Schema: http://127.0.0.1:8000/openapi.json
+
+## M8: Signed Webhooks and Background Processing
+
+### Webhook endpoint
+
+- **Endpoint:** `POST /v1/webhooks/courier`
+- **Auth:** HMAC signature (not API key). The endpoint verifies `X-Signature` against the raw request body.
+- **Content-Type:** `application/json`
+
+#### Request format
+
+```json
+{
+  "event_id": "evt-123",
+  "awb": "ORD-1001",
+  "status": "IN_TRANSIT",
+  "occurred_at": "2026-01-01T00:00:00Z"
+}
+```
+
+Fields:
+- `event_id` (string, required): unique webhook event ID (used for idempotency).
+- `awb` (string, required): shipment/order identifier (matches the order ID/AWB).
+- `status` (string, required): one of `CREATED`, `CANCELLED`, `SHIPPED`, `IN_TRANSIT`, `DELIVERED`.
+- `occurred_at` (string, required): event timestamp from the courier.
+
+### Configure `WEBHOOK_SECRET`
+
+Set `WEBHOOK_SECRET` in `.env` (or environment). Do not commit `.env`.
+
+```env
+WEBHOOK_SECRET=replace-with-your-webhook-secret
+```
+
+The server reads it via existing settings (`src/tracking_api/config.py`).
+
+### HMAC-SHA256 signature (how to generate)
+
+Signature header format:
+
+```text
+X-Signature: sha256=<hexadecimal HMAC-SHA256 digest>
+```
+
+The digest is computed over the **exact raw request body bytes** using `WEBHOOK_SECRET`.
+
+PowerShell example (generate signature for a JSON file/body):
+
+```powershell
+$secret = "replace-with-your-webhook-secret"
+$body = '{"event_id":"evt-123","awb":"ORD-1001","status":"IN_TRANSIT","occurred_at":"2026-01-01T00:00:00Z"}'
+$bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+$hmac = New-Object System.Security.Cryptography.HMACSHA256 ([System.Text.Encoding]::UTF8.GetBytes($secret))
+$hash = ($hmac.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+$sig = "sha256=$hash"
+$sig
+```
+
+Python example:
+
+```python
+import hashlib, hmac
+secret = b"replace-with-your-webhook-secret"
+body = b'{"event_id":"evt-123","awb":"ORD-1001","status":"IN_TRANSIT","occurred_at":"2026-01-01T00:00:00Z"}'
+print("sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest())
+```
+
+### Valid / invalid signature examples
+
+Valid request (PowerShell):
+
+```powershell
+$secret = "replace-with-your-webhook-secret"
+$body = '{"event_id":"evt-123","awb":"ORD-1001","status":"IN_TRANSIT","occurred_at":"2026-01-01T00:00:00Z"}'
+$bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+$hmac = New-Object System.Security.Cryptography.HMACSHA256 ([System.Text.Encoding]::UTF8.GetBytes($secret))
+$hash = ($hmac.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/webhooks/courier" `
+  -ContentType "application/json" `
+  -Headers @{ "X-Signature" = "sha256=$hash" } `
+  -Body $body
+```
+
+Expected response (HTTP 202):
+
+```json
+{"accepted": true}
+```
+
+Invalid signature example (HTTP 401):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/v1/webhooks/courier" `
+  -ContentType "application/json" `
+  -Headers @{ "X-Signature" = "sha256=bad" } `
+  -Body $body
+```
+
+Missing signature also returns HTTP 401. Invalid/unsupported status or malformed payload returns HTTP 422 (existing centralized error contract).
+
+### Duplicate event handling
+
+- Duplicate `event_id` values are detected using an in-memory processed-event set in the repository.
+- A duplicate valid webhook returns **HTTP 202** with:
+
+```json
+{"accepted": true, "duplicate": true}
+```
+
+- The event is **not processed twice** (idempotent).
+
+### Background processing behavior
+
+- Signature is verified against the **raw request body** before trusting/processing the payload.
+- After a valid signature and payload validation, the API returns **HTTP 202 immediately**.
+- The status update runs in a FastAPI `BackgroundTasks` handler.
+- Background processing updates the matching order status (by AWB/order ID) using the existing repository/domain logic.
+- Unknown orders are handled safely (logged, no crash). The webhook secret is never exposed or logged.
+
+### Manual verification steps
+
+1. Start the API (`uvicorn tracking_api.main:app --reload`) with `WEBHOOK_SECRET` set.
+2. Create an order (`POST /v1/orders` with `X-API-Key`) and note `order_id` (used as AWB).
+3. Send a signed webhook for that `awb` with status `IN_TRANSIT`.
+4. Confirm response is `202 {"accepted": true}`.
+5. `GET /v1/orders/{order_id}` and confirm status changed to `IN_TRANSIT`.
+6. Re-send the same `event_id` with the same valid signature; confirm `202 {"accepted": true, "duplicate": true}` and status does not regress.
+7. Send with bad/missing `X-Signature`; confirm `401`.
+8. Send with unsupported status (e.g. `LOST`); confirm `422`.
 
 ## M7: Fake Courier Server and the Blocking Trap
 
@@ -188,6 +324,13 @@ FastAPI/uvicorn runs `async def` route handlers on the event loop. The synchrono
 `asyncio.to_thread()` (Approach B) moves the blocking work to a worker thread so the event loop stays responsive. The native async `httpx.AsyncClient` approach (Approach C) is the production choice for M6 because it performs non-blocking I/O on the event loop and composes cleanly with `asyncio.gather` fan-out.
 
 ## Current Milestone
+
+### M8 - Signed Webhooks and Background Processing
+
+- Added `WebhookEvent` Pydantic model with status validation against supported order statuses.
+- Added HMAC-SHA256 webhook signature verification (`X-Signature: sha256=<hex>`) over the exact raw request body with constant-time comparison.
+- Added `POST /v1/webhooks/courier` to accept valid signed events (202), reject invalid/missing signatures (401), and reject invalid payloads (422).
+- Processed webhook status updates via FastAPI `BackgroundTasks` with in-memory event-id idempotency and safe handling for unknown orders.
 
 ### M7 - Fake Courier Server and the Blocking Trap
 

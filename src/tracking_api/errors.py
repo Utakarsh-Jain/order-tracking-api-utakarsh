@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -90,6 +91,27 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def validation_error_handler(
         request: Request,
         exc: RequestValidationError,
+    ) -> JSONResponse:
+        details = [
+            {
+                "field": ".".join(str(part) for part in error["loc"]),
+                "issue": error["msg"],
+            }
+            for error in exc.errors()
+        ]
+
+        return create_error_response(
+            request=request,
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="Request validation failed",
+            details=details,
+        )
+
+    @app.exception_handler(ValidationError)
+    async def pydantic_validation_error_handler(
+        request: Request,
+        exc: ValidationError,
     ) -> JSONResponse:
         details = [
             {

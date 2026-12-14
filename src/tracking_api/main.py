@@ -12,7 +12,15 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Query, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Query,
+    Request,
+    Response,
+)
 
 from tracking_api.couriers import CourierGateway
 from tracking_api.deps import (
@@ -28,6 +36,7 @@ from tracking_api.models import (
     TrackingResponse,
 )
 from tracking_api.repository import InMemoryOrderRepository, StoredOrder
+from tracking_api.webhooks import process_webhook_event, read_verified_webhook_event
 
 
 @asynccontextmanager
@@ -194,6 +203,29 @@ def build_order_response(stored_order: StoredOrder) -> OrderResponse:
         status=stored_order.status,
         total=stored_order.total,
     )
+
+
+@app.post(
+    "/v1/webhooks/courier",
+    status_code=202,
+)
+async def receive_courier_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    repository: Annotated[
+        InMemoryOrderRepository,
+        Depends(get_repository),
+    ],
+) -> dict[str, bool]:
+    """Accept a signed courier webhook and process it in the background."""
+    event, _body = await read_verified_webhook_event(request)
+
+    is_new = repository.try_begin_event_processing(event.event_id)
+    if not is_new:
+        return {"accepted": True, "duplicate": True}
+
+    background_tasks.add_task(process_webhook_event, event, repository)
+    return {"accepted": True}
 
 
 app.include_router(router)

@@ -32,8 +32,24 @@ class InvalidOrderState(Exception):
 
 
 def get_request_id(request: Request) -> str:
-    """Get the request ID or generate one if unavailable."""
-    return request.headers.get("X-Request-ID") or f"req-{uuid4().hex[:8]}"
+    """Get the request ID from middleware context/state or generate one."""
+    state_request_id = getattr(request.state, "request_id", None)
+    if isinstance(state_request_id, str) and state_request_id:
+        return state_request_id
+
+    try:
+        from tracking_api.middleware import get_request_id as get_context_request_id
+
+        context_request_id = get_context_request_id()
+    except ImportError:
+        context_request_id = "-"
+    if context_request_id and context_request_id != "-":
+        return context_request_id
+
+    # Fallback for cases where middleware is not active (e.g., isolated tests).
+    generated = f"req-{uuid4().hex[:12]}"
+    request.state.request_id = generated
+    return generated
 
 
 def create_error_response(

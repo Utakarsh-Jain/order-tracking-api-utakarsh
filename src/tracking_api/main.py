@@ -21,6 +21,7 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.responses import JSONResponse
 
 from tracking_api.couriers import CourierGateway
 from tracking_api.deps import (
@@ -29,6 +30,7 @@ from tracking_api.deps import (
     verify_api_key,
 )
 from tracking_api.errors import register_exception_handlers
+from tracking_api.middleware import RequestContextMiddleware
 from tracking_api.models import (
     OrderCreate,
     OrderResponse,
@@ -55,6 +57,7 @@ app = FastAPI(
 )
 
 register_exception_handlers(app)
+app.add_middleware(RequestContextMiddleware)
 
 # Protect every endpoint registered under /v1.
 router = APIRouter(
@@ -65,11 +68,44 @@ router = APIRouter(
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
-    """Return the service health and version."""
+    """Return the service liveness status and version."""
     return {
         "status": "ok",
         "version": "0.1.0",
     }
+
+
+@app.get("/ready")
+async def readiness_check(request: Request) -> Response:
+    """Return readiness status based on required application resources."""
+    checks: dict[str, str] = {}
+
+    http_client = getattr(request.app.state, "http_client", None)
+    if isinstance(http_client, httpx.AsyncClient) and not http_client.is_closed:
+        checks["http_client"] = "ok"
+    else:
+        checks["http_client"] = "unavailable"
+
+    repository_ready = False
+    repository = get_repository()
+    if repository is None:  # defensive; should not happen
+        checks["repository"] = "unavailable"
+    else:
+        try:
+            # Lightweight check: repository object is initialized and usable.
+            repository.list_orders(limit=1, offset=0)
+        except (RuntimeError, ValueError, TypeError):
+            checks["repository"] = "unavailable"
+        else:
+            repository_ready = True
+            checks["repository"] = "ok"
+
+    is_ready = checks.get("http_client") == "ok" and repository_ready
+    payload = {"status": "ready" if is_ready else "not_ready", "checks": checks}
+    return JSONResponse(
+        status_code=200 if is_ready else 503,
+        content=payload,
+    )
 
 
 @router.post(
